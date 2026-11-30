@@ -1,0 +1,181 @@
+# MTA-Ops ITS Release Poller Runbook
+
+## What it does
+
+`mta-ops-its-poller` runs every five minutes in `art-mta-tenant`. It uses the
+existing `konflux-bot-2` ServiceAccount to:
+
+1. Find the newest successful MTA-Ops and rsync Releases for application
+   `mta-8-3` (`Released=True`, `reason=Succeeded`).
+2. Match their immutable image digests to application Snapshots.
+3. Check all matching Snapshots for an existing run of `mta-ops-test-its`.
+4. If no run is recorded, label the newest eligible Snapshot to trigger the ITS.
+5. Record a poller-owned annotation with the trigger request and digests.
+
+Konflux consumes the one-shot `test.appstudio.openshift.io/run` label. The
+Snapshot's `test.appstudio.openshift.io/status` annotation retains the scenario
+result and PipelineRun name after that label disappears. The poller uses either
+that status or its own trigger annotation to prevent duplicates across Snapshots
+that reuse the same digest pair.
+
+**Any recorded ITS status counts as already run.** A failed/flaky run is not
+automatically retried: each new run provisions two clusters. A new successful
+Release digest pair can trigger a new run; an explicit manual retest is still
+possible.
+
+The poller does not query ART `/search`.
+
+## Current configuration
+
+| Setting | Value |
+| --- | --- |
+| CronJob | `mta-ops-its-poller` |
+| Namespace | `art-mta-tenant` |
+| Schedule | `*/5 * * * *` |
+| ServiceAccount | `konflux-bot-2` |
+| Application | `mta-8-3` |
+| ITS | `mta-ops-test-its` |
+| Live mode | `POLL_DRY_RUN=false` after initial dry-run validation |
+| Successful Job history | 3 Jobs |
+| Finished Job TTL | 24 hours |
+
+No ConfigMap is required. `render_cronjob.py` embeds the adjacent `poller.py`
+source into the CronJob's container command. The ServiceAccount needs permission
+to list Releases and Snapshots, patch Snapshots, and get the named PipelineRun.
+It does not need ConfigMap permissions.
+
+## Check whether it is running
+
+Log in with an account that can read these objects, then select the tenant
+namespace:
+
+```bash
+oc project art-mta-tenant
+oc get cronjob mta-ops-its-poller \
+  -o jsonpath='schedule={.spec.schedule} suspended={.spec.suspend} lastSchedule={.status.lastScheduleTime} lastSuccess={.status.lastSuccessfulTime} dryRun={.spec.jobTemplate.spec.template.spec.containers[0].env[?(@.name=="POLL_DRY_RUN")].value}{"\n"}'
+```
+
+List recent Jobs and inspect the latest one:
+
+```bash
+oc get jobs -l app.kubernetes.io/component=its-poller \
+  --sort-by=.metadata.creationTimestamp \
+  -o custom-columns='NAME:.metadata.name,START:.status.startTime,SUCCEEDED:.status.succeeded,FAILED:.status.failed'
+
+LATEST_JOB=$(oc get jobs -l app.kubernetes.io/component=its-poller \
+  --sort-by=.metadata.creationTimestamp -o name | tail -n 1)
+oc logs "$LATEST_JOB" --all-containers=true
+oc describe "$LATEST_JOB"
+```
+
+The CronJob has no explicit `timeZone`, so the schedule follows the cluster's
+timezone. `.status.lastScheduleTime` is returned as a timestamp and the console
+may display it in local time. Compare timestamps before concluding that a run was
+missed.
+
+## Interpret poller logs
+
+- `waiting for successful MTA-Ops and rsync Releases`: one or both Releases are
+  not yet successful or do not expose the expected component image.
+- `waiting for an application Snapshot containing both successful Release
+  digests`: the Releases are ready, but no matching application Snapshot exists
+  yet.
+- `already processed via Snapshot ... status TestFail/TestPassed/...`: the
+  digest pair already has an ITS result; no retry is made.
+- `poller trigger marker is present`: a previous trigger was written and the
+  poller is waiting for Konflux to publish its status.
+- `triggered mta-ops-test-its on Snapshot ...`: the live poller patched the
+  Snapshot. Konflux should create the IntegrationTest PipelineRun.
+- `DRY RUN: would trigger ...`: the poller matched a candidate but did not patch
+  it. This message should only appear while `POLL_DRY_RUN=true`.
+- `ERROR: ... HTTP 403`: check the ServiceAccount's namespace RBAC.
+- `ERROR: ... connection` or timeout: check API reachability and the Job/Pod
+  status with `oc describe job` and `oc describe pod`.
+
+## Find the ITS result
+
+Read the Snapshot status annotation. It records the scenario status and, when
+available, the PipelineRun name:
+
+```bash
+oc get snapshot <snapshot-name> -o jsonpath='{.metadata.annotations.test\.appstudio\.openshift\.io/status}{"\n"}'
+```
+
+The poller only fetches PipelineRun status; it does not fetch task logs. To
+inspect the run:
+
+```bash
+oc get pipelinerun <pipeline-run-name>
+oc get taskruns -l tekton.dev/pipelineRun=<pipeline-run-name>
+```
+
+Use the relevant TaskRun name to inspect task logs:
+
+```bash
+oc logs <taskrun-pod-name> --all-containers=true
+```
+
+The `test.appstudio.openshift.io/run` label is one-shot and may be removed by
+Konflux after consumption. Its absence does not mean the ITS never ran; check the
+Snapshot status annotation instead.
+
+## Manual retest of the same Snapshot
+
+The poller will not automatically rerun a digest pair that already has a result,
+including `TestFail`. If an operator decides a flaky result should be retried,
+reapply the one-shot label explicitly:
+
+```bash
+oc label --overwrite snapshot <snapshot-name> \
+  test.appstudio.openshift.io/run=mta-ops-test-its
+```
+
+This explicit action is separate from the poller's automatic path. It may create
+two fresh test clusters; inspect the prior result and logs before requesting it.
+
+## Update or recover the CronJob
+
+Render and validate a safe dry-run version:
+
+```bash
+python3 konflux/poller/render_cronjob.py | oc apply --dry-run=server -f -
+python3 konflux/poller/render_cronjob.py | oc apply -f -
+```
+
+After reviewing dry-run logs, render and apply live mode:
+
+```bash
+python3 konflux/poller/render_cronjob.py --live | oc apply --dry-run=server -f -
+python3 konflux/poller/render_cronjob.py --live | oc apply -f -
+```
+
+To pause the poller without deleting it:
+
+```bash
+oc patch cronjob mta-ops-its-poller --type=merge -p '{"spec":{"suspend":true}}'
+```
+
+To resume it:
+
+```bash
+oc patch cronjob mta-ops-its-poller --type=merge -p '{"spec":{"suspend":false}}'
+```
+
+If the scheduled Jobs are failing, inspect the CronJob and recent Jobs first.
+Do not switch to dry-run or manually retrigger unless the logs indicate a safe
+reason to do so.
+
+## RBAC checks
+
+Use the ServiceAccount kubeconfig or an authorized impersonation context to
+confirm the runtime permissions:
+
+```bash
+oc auth can-i list releases.appstudio.redhat.com -n art-mta-tenant
+oc auth can-i list snapshots.appstudio.redhat.com -n art-mta-tenant
+oc auth can-i patch snapshots.appstudio.redhat.com -n art-mta-tenant
+oc auth can-i get pipelineruns.tekton.dev -n art-mta-tenant
+```
+
+The human/deployer identity also needs permission to create or update the
+CronJob. Since the poller embeds its script, it does not require a ConfigMap.

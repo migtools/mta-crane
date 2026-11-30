@@ -26,12 +26,21 @@ konflux/
     mta-ops-konflux-tier0.yaml
   integrationtests/
     mta-ops-its.yaml
+  poller/
+    poller.py
+    test_poller.py
+    render_cronjob.py
+    test_render_cronjob.py
+    README.md
 ```
 
 ## Konflux Flow
 
 ```text
-Konflux Snapshot
+Successful MTA-Ops and rsync Releases
+  -> poller matches their digests to an application Snapshot
+  -> poller labels the Snapshot to trigger mta-ops-test-its
+  -> Konflux creates the IntegrationTest PipelineRun
   -> extract MTA-Ops and rsync image references
   -> optional ART NVR lookup
   -> provision source cluster (OCP 4.21)
@@ -63,6 +72,62 @@ currently retries for up to one minute while debugging the ITS; the retry window
 is configurable through the Task parameters. The test clusters already have
 access to the stage registry, so the pipeline does not modify their pull secrets.
 
+## Release Poller
+
+The namespace CronJob in `konflux/poller/` checks the successful MTA-Ops and
+rsync Releases every five minutes, then finds the newest `mta-8-3` Snapshot
+containing both exact image digests. It uses the existing
+`konflux-bot-2` ServiceAccount in `art-mta-tenant`; no kubeconfig or new RBAC
+manifest is included here.
+
+The renderer defaults to `POLL_DRY_RUN=true`. In that mode it reports the
+matching Releases and Snapshot but does not patch the Snapshot. After validating
+the logs, use `render_cronjob.py --live` or set the live CronJob environment to
+`POLL_DRY_RUN=false` to enable the trigger.
+
+Idempotency is tracked across all matching Snapshots for the selected digest
+pair, not just the newest Snapshot. This matters because later application
+Snapshots can reuse the same released MTA-Ops and rsync image digests.
+
+When enabled, the poller adds the one-shot label
+`test.appstudio.openshift.io/run=mta-ops-test-its` and a durable
+`mta-ops.konflux.io/triggered-mta-ops-test-its` annotation in the same patch.
+Konflux consumes/removes the run label; the poller-owned annotation prevents a
+second trigger during the interval before the ITS status is written. Afterward,
+`test.appstudio.openshift.io/status` records the scenario status and resulting
+PipelineRun name. The poller fetches that named PipelineRun to report its current
+Tekton condition; it does not fetch task logs. Either status or the poller marker
+prevents automatic retriggering, including after a failed run. To intentionally
+retry the same Snapshot, use the approved manual retest procedure to apply the
+one-shot run label. The poller will continue to suppress automatic retries for
+that digest pair. A failed or flaky run is not retried automatically, which
+avoids provisioning two new clusters for the same released digest pair.
+
+The CronJob embeds the poller source in its Pod spec so deployment requires only
+CronJob create/update permission; the runtime ServiceAccount does not need
+ConfigMap permissions. For commands to inspect, recover, manually retest, and
+re-enable it, see [`poller/README.md`](poller/README.md).
+
+Render and validate the dry-run CronJob, then apply it with:
+
+```bash
+python3 konflux/poller/render_cronjob.py | oc apply --dry-run=server -f -
+python3 konflux/poller/render_cronjob.py | oc apply -f -
+kubectl logs -n art-mta-tenant -l app.kubernetes.io/component=its-poller --all-containers
+```
+
+After dry-run output is reviewed, render and apply the live CronJob with:
+
+```bash
+python3 konflux/poller/render_cronjob.py --live | oc apply --dry-run=server -f -
+python3 konflux/poller/render_cronjob.py --live | oc apply -f -
+```
+
+The poller requires the existing ServiceAccount to be able to list Releases and
+Snapshots, patch Snapshots, and get the PipelineRun named by the Snapshot status
+annotation. The service account also has `pods/log` access for separate
+diagnostics, but this CronJob does not read task logs.
+
 ## IntegrationTestScenario
 
 The manifest is:
@@ -71,13 +136,14 @@ The manifest is:
 konflux/integrationtests/mta-ops-its.yaml
 ```
 
-It is configured for the Application and component context that own MTA-Ops:
+It is configured for the Application that owns MTA-Ops, with automatic triggering
+disabled so the release poller can trigger it only after both releases are ready:
 
 ```yaml
 spec:
   application: mta-8-3
   contexts:
-    - name: component_mta-8-3-mta-ops
+    - name: disabled
 ```
 
 The ITS resolves a PipelineRun, not a Pipeline, because the PipelineRun must
@@ -117,7 +183,7 @@ Git.
 ## Adding Or Updating The ITS
 
 1. Ensure the MTA-Ops component belongs to the selected Application.
-2. Use the exact context `component_mta-8-3-mta-ops` to trigger only for MTA-Ops component builds.
+2. Keep the ITS context set to `disabled`; the poller triggers it only after both Releases succeed and a matching application Snapshot exists.
 3. Use `resourceKind: pipelinerun` because the wrapper binds `shared-workspace`.
 4. Set the Git resolver revision to `konflux-its`.
 5. Set the path to `konflux/pipelineruns/mta-ops-konflux-tier0.yaml`.
@@ -187,8 +253,9 @@ on the workspace for now; durable publishing is future work.
 Check that:
 
 - The ITS Application is `mta-8-3`.
-- The context is `component_mta-8-3-mta-ops`.
-- A new MTA-Ops component Snapshot was created after the ITS update.
+- The ITS context is `disabled`; the release poller applies the one-shot run label.
+- Both MTA-Ops and rsync Releases succeeded and an application Snapshot contains
+  both exact image digests.
 - The Git resolver revision and PipelineRun path are correct.
 
 ### Snapshot image extraction fails
