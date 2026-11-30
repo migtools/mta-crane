@@ -44,6 +44,21 @@ source into the CronJob's container command. The ServiceAccount needs permission
 to list Releases and Snapshots, patch Snapshots, and get the named PipelineRun.
 It does not need ConfigMap permissions.
 
+## Credential expiry and refresh
+
+The downloadable `konflux-bot-2` kubeconfig used for interactive `oc` access
+contains a token that expires every 30 days. When local commands start returning
+`Unauthorized`, `401`, or an expired-token error, ask the ART team to refresh the
+token and provide an updated kubeconfig. Replace the local kubeconfig and verify
+access with `oc whoami` and the RBAC checks below. Never commit the kubeconfig or
+paste its token into source files or logs.
+
+The CronJob does not use that downloadable kubeconfig. It authenticates inside
+the cluster with the `konflux-bot-2` ServiceAccount's mounted token. If scheduled
+Jobs receive `401` or `403`, inspect their logs and verify the ServiceAccount and
+namespace RBAC; ask the ART/cluster administrators for help if the in-cluster
+credential or binding needs repair.
+
 ## Check whether it is running
 
 Log in with an account that can read these objects, then select the tenant

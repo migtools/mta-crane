@@ -126,7 +126,10 @@ python3 konflux/poller/render_cronjob.py --live | oc apply -f -
 The poller requires the existing ServiceAccount to be able to list Releases and
 Snapshots, patch Snapshots, and get the PipelineRun named by the Snapshot status
 annotation. The service account also has `pods/log` access for separate
-diagnostics, but this CronJob does not read task logs.
+diagnostics, but this CronJob does not read task logs. The downloadable
+`konflux-bot-2` kubeconfig used for interactive access expires every 30 days;
+ask the ART team to refresh it when it expires. See the [poller runbook](poller/README.md)
+for credential recovery details.
 
 ## IntegrationTestScenario
 
