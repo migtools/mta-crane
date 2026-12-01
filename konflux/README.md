@@ -210,9 +210,9 @@ cost center: 773
 region: us-east-1
 ```
 
- The owner is resolved from the authenticated OCPCTL user. Clusters are
-deleted in `finally` after the configured debug delay, which is 60 seconds by
-default.
+The owner is resolved from the authenticated OCPCTL user. Clusters are
+deleted in `finally` after the configured debug delay, which is 30 minutes by
+default (`deleteDelaySeconds=1800`).
 
 The Task pods must be able to resolve and reach the OCPCTL endpoint. If the
 tenant cluster cannot resolve the internal OCPCTL hostname, provisioning will
