@@ -11,6 +11,7 @@ existing `konflux-bot-2` ServiceAccount to:
 3. Check all matching Snapshots for an existing run of `mta-ops-test-its`.
 4. If no run is recorded, label the newest eligible Snapshot to trigger the ITS.
 5. Record a poller-owned annotation with the trigger request and digests.
+6. After Tier 0 finishes, upload its JUnit report to RootCoz before cluster cleanup.
 
 Konflux consumes the one-shot `test.appstudio.openshift.io/run` label. The
 Snapshot's `test.appstudio.openshift.io/status` annotation retains the scenario
@@ -24,6 +25,43 @@ Release digest pair can trigger a new run; an explicit manual retest is still
 possible.
 
 The poller does not query ART `/search`.
+
+## RootCoz JUnit upload
+
+The `upload-rootcoz` step runs first in the existing
+`delete-fresh-clusters` Pipeline `finally` Task. Tekton runs `finally` Tasks in
+parallel and does not support ordering them, so keeping upload and cleanup in
+the same Task guarantees the upload attempt finishes before the debug delay and
+cluster deletion begin.
+
+The uploader submits the raw
+`/workspace/shared-workspace/mta-crane/reports/junitreport.xml` file to
+`POST <url>/submit` with `type=file` (no AI analysis). It tags the report with
+the Snapshot name, PipelineRun name, Tier 0 task status, and MTA-Ops/rsync image
+digests. The result URL is written to the cleanup Task log.
+
+The Task reads the optional Secret `rootcoz-credentials`:
+
+| Key | Use |
+| --- | --- |
+| `url` | RootCoz base URL; `/submit` is appended |
+| `api_key` | Bearer token for the `mta-bot` identity |
+
+If the Secret or JUnit file is missing, or RootCoz returns an error, the Task
+logs a warning and continues to cluster cleanup. Upload status does not change
+the Tier 0 result. A PipelineRun created before this change will not upload its
+report; the updated Git-resolved Task is used by future PipelineRuns.
+
+To verify an upload, inspect the final cleanup TaskRun:
+
+```bash
+PIPELINE_RUN_NAME='mta-ops-konflux-tier0-<suffix>'
+TASKRUN=$(oc get taskruns -n art-mta-tenant \
+  -l "tekton.dev/pipelineRun=${PIPELINE_RUN_NAME},tekton.dev/pipelineTask=delete-fresh-clusters" \
+  -o jsonpath='{.items[0].metadata.name}')
+POD=$(oc get taskrun "$TASKRUN" -n art-mta-tenant -o jsonpath='{.status.podName}')
+oc logs "pod/$POD" -n art-mta-tenant --all-containers=true
+```
 
 ## Current configuration
 

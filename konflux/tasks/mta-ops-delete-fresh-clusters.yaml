@@ -6,11 +6,17 @@ metadata:
     app.kubernetes.io/name: mta-ops
     app.kubernetes.io/component: cluster-lifecycle
 spec:
-  description: Delete both fresh OCPCTL clusters after an optional debug delay.
+  description: Upload Tier 0 JUnit to RootCoz, then delete both fresh OCPCTL clusters after the debug delay.
   params:
     - name: sourceClusterId
       type: string
     - name: targetClusterId
+      type: string
+    - name: snapshotJson
+      type: string
+    - name: pipelineRunName
+      type: string
+    - name: tier0TaskStatus
       type: string
     - name: delaySeconds
       type: string
@@ -27,6 +33,47 @@ spec:
   workspaces:
     - name: shared-workspace
   steps:
+    - name: upload-rootcoz
+      image: quay.io/migqe/migqe-base:latest
+      env:
+        - name: ROOTCOZ_SERVER
+          valueFrom:
+            secretKeyRef:
+              name: rootcoz-credentials
+              key: url
+              optional: true
+        - name: ROOTCOZ_API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: rootcoz-credentials
+              key: api_key
+              optional: true
+        - name: ROOTCOZ_USERNAME
+          value: mta-bot
+        - name: ROOTCOZ_NO_VERIFY_SSL
+          value: "true"
+        - name: SNAPSHOT_JSON
+          value: $(params.snapshotJson)
+        - name: PIPELINE_RUN_NAME
+          value: $(params.pipelineRunName)
+        - name: TIER0_TASK_STATUS
+          value: $(params.tier0TaskStatus)
+      script: |
+        #!/usr/bin/env bash
+        set -u
+
+        workspace_path="$(workspaces.shared-workspace.path)"
+        uploader="${workspace_path}/mta-crane/konflux/poller/upload_rootcoz.py"
+        report="${workspace_path}/mta-crane/reports/junitreport.xml"
+
+        if [ ! -f "${uploader}" ]; then
+          echo "WARN: RootCoz upload skipped (uploader is not in the shared workspace)"
+          exit 0
+        fi
+        python3 "${uploader}" "${report}" || {
+          echo "WARN: RootCoz upload failed; test and cleanup results are unchanged"
+        }
+
     - name: delete
       image: quay.io/migqe/migqe-base:latest
       env:

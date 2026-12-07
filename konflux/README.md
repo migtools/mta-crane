@@ -28,9 +28,11 @@ konflux/
     mta-ops-its.yaml
   poller/
     poller.py
+    upload_rootcoz.py
     test_poller.py
     render_cronjob.py
     test_render_cronjob.py
+    test_upload_rootcoz.py
     README.md
 ```
 
@@ -52,6 +54,7 @@ Successful MTA-Ops and rsync Releases
   -> prepare tests and k8sdeploy
   -> extract MTA-Ops binary
   -> run Tier 0
+  -> upload JUnit to RootCoz (best-effort, in cleanup finally Task)
   -> delete both clusters after the debug delay
 ```
 
@@ -131,6 +134,10 @@ diagnostics, but this CronJob does not read task logs. The downloadable
 ask the ART team to refresh it when it expires. See the [poller runbook](poller/README.md)
 for credential recovery details.
 
+RootCoz JUnit upload is an optional best-effort step before cleanup. Configure
+the `rootcoz-credentials` Secret in `art-mta-tenant` with `url` and `api_key`
+keys; uploads use the `mta-bot` identity. See the [RootCoz runbook](poller/README.md#rootcoz-junit-upload).
+
 ## IntegrationTestScenario
 
 The manifest is:
@@ -167,6 +174,7 @@ The following values are intentionally not stored in this repository:
 
 - OCPCTL API key.
 - Registry credentials.
+- RootCoz API key.
 - Cluster URLs or passwords.
 
 Configure them in the Konflux ITS/PipelineRun environment:
