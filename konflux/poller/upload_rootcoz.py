@@ -13,11 +13,16 @@ from typing import Callable, Mapping, TextIO
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
+from poller import KubernetesAPIError, api_request, load_namespace
 
-def slug(value: str) -> str:
-    value = re.sub(r"[^A-Za-z0-9_.-]+", "-", value.strip())
-    value = re.sub(r"-+", "-", value).strip("-.")
-    return value.lower() or "unknown"
+MTA_VERSION_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+$")
+MTA_VERSION_OUTPUT_RE = re.compile(r"(?m)^\s*Version:\s*v?([0-9]+\.[0-9]+\.[0-9]+)\s*$")
+
+
+def extract_mta_ops_version(version_output: str) -> str:
+    """Extract the primary crane Version line, ignoring crane-lib's version."""
+    match = MTA_VERSION_OUTPUT_RE.search(version_output)
+    return match.group(1) if match else ""
 
 
 def digest_from_pullspec(pullspec: str) -> str:
@@ -26,9 +31,8 @@ def digest_from_pullspec(pullspec: str) -> str:
     return pullspec.rsplit("@", 1)[1]
 
 
-def snapshot_metadata(snapshot_json: str) -> tuple[str, str, str]:
-    """Return Snapshot name and MTA-Ops/rsync digests from the Snapshot JSON."""
-    snapshot = json.loads(snapshot_json)
+def snapshot_metadata(snapshot: dict) -> tuple[str, str, str]:
+    """Return Snapshot name and MTA-Ops/rsync digests."""
     metadata = snapshot.get("metadata", {})
     components = snapshot.get("spec", {}).get("components", [])
     digests: dict[str, str] = {}
@@ -39,6 +43,13 @@ def snapshot_metadata(snapshot_json: str) -> tuple[str, str, str]:
             digests["mtaOps"] = digest_from_pullspec(pullspec)
         elif name.endswith("-mta-rsync-transfer"):
             digests["rsync"] = digest_from_pullspec(pullspec)
+    if (
+        digests.get("mtaOps", "unknown") == "unknown"
+        or digests.get("rsync", "unknown") == "unknown"
+    ):
+        raise ValueError(
+            "Snapshot is missing a digest-pinned MTA-Ops or rsync component"
+        )
     return (
         metadata.get("name", "unknown"),
         digests.get("mtaOps", "unknown"),
@@ -46,41 +57,65 @@ def snapshot_metadata(snapshot_json: str) -> tuple[str, str, str]:
     )
 
 
-def result_status(task_status: str) -> str:
-    return "PASSED" if task_status == "Succeeded" else "FAILED"
-
-
 def build_payload(
     junit_xml: str,
-    snapshot_json: str,
+    snapshot: dict,
     pipeline_run_name: str,
-    tier0_task_status: str,
+    mta_version: str,
 ) -> dict:
-    snapshot_name, mta_ops_digest, rsync_digest = snapshot_metadata(snapshot_json)
+    if not MTA_VERSION_RE.fullmatch(mta_version):
+        raise ValueError(
+            f"invalid full MTA version from extracted binary: {mta_version!r}"
+        )
+    version = mta_version
+    snapshot_name, mta_ops_digest, rsync_digest = snapshot_metadata(snapshot)
     run_name = pipeline_run_name or "unknown"
-    status = result_status(tier0_task_status)
     tags = [
+        f"VERSION={version}",
         f"SNAPSHOT={snapshot_name}",
         f"PIPELINE_RUN={run_name}",
-        f"TIER0_STATUS={tier0_task_status or 'unknown'}",
-        f"RESULT={status}",
         f"MTA_OPS_DIGEST={mta_ops_digest}",
         f"RSYNC_DIGEST={rsync_digest}",
     ]
     return {
         "type": "file",
-        "name": f"mta-ops-tier0-{slug(run_name)}",
+        "name": f"mta-ops-cli-tests-kflx-{version}-tier0",
         "raw_xml": junit_xml,
         "tags": tags,
-        "labels": ["mta-ops", "tier0", "mta-8.3"],
+        "labels": ["mta-ops", f"mta-{version}", "mta-ops-konflux-its"],
         "tests_repo_url": "https://github.com/migtools/mta-crane",
     }
+
+
+def snapshot_for_pipeline_run(
+    pipeline_run_name: str,
+    namespace: str,
+    resource_get: Callable = api_request,
+) -> dict:
+    """Resolve the PipelineRun's associated Snapshot using its Konflux label."""
+    pipeline_path = (
+        f"/apis/tekton.dev/v1/namespaces/{namespace}/pipelineruns/{pipeline_run_name}"
+    )
+    pipeline_run = resource_get(pipeline_path)
+    snapshot_name = (
+        pipeline_run.get("metadata", {})
+        .get("labels", {})
+        .get("appstudio.openshift.io/snapshot")
+    )
+    if not snapshot_name:
+        raise ValueError(
+            f"PipelineRun {pipeline_run_name} has no appstudio.openshift.io/snapshot label"
+        )
+
+    snapshot_path = f"/apis/appstudio.redhat.com/v1alpha1/namespaces/{namespace}/snapshots/{snapshot_name}"
+    return resource_get(snapshot_path)
 
 
 def upload_report(
     report_path: str,
     environ: Mapping[str, str] | None = None,
     opener: Callable = urlopen,
+    resource_get: Callable = api_request,
     output: TextIO | None = None,
 ) -> bool:
     """Upload JUnit XML; return success, but never raise on RootCoz failures."""
@@ -95,6 +130,12 @@ def upload_report(
     if not server or not api_key:
         log("skipped: rootcoz-credentials Secret is missing url or api_key")
         return False
+    mta_version = environ.get("MTA_OPS_VERSION", "").strip()
+    if not MTA_VERSION_RE.fullmatch(mta_version):
+        log(
+            "skipped: extracted mta-ops binary did not report a full major.minor.patch version"
+        )
+        return False
 
     report = Path(report_path)
     try:
@@ -107,16 +148,25 @@ def upload_report(
 
     try:
         junit_xml = report.read_text(encoding="utf-8")
+        pipeline_run_name = environ.get("PIPELINE_RUN_NAME", "").strip()
+        if not pipeline_run_name:
+            log("skipped: PIPELINE_RUN_NAME is empty")
+            return False
+        namespace = environ.get("POLL_NAMESPACE") or load_namespace()
+        snapshot = snapshot_for_pipeline_run(
+            pipeline_run_name, namespace, resource_get=resource_get
+        )
         payload = build_payload(
             junit_xml,
-            environ.get("SNAPSHOT_JSON", "{}"),
-            environ.get("PIPELINE_RUN_NAME", "unknown"),
-            environ.get("TIER0_TASK_STATUS", "unknown"),
+            snapshot,
+            pipeline_run_name,
+            mta_version,
         )
     except (
         OSError,
         UnicodeError,
-        json.JSONDecodeError,
+        KubernetesAPIError,
+        ValueError,
         AttributeError,
         TypeError,
     ) as error:

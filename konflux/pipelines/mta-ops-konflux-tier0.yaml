@@ -368,12 +368,8 @@ spec:
           - name: pathInRepo
             value: konflux/tasks/mta-ops-delete-fresh-clusters.yaml
       params:
-        - name: snapshotJson
-          value: $(params.SNAPSHOT)
         - name: pipelineRunName
           value: $(context.pipelineRun.name)
-        - name: tier0TaskStatus
-          value: $(tasks.run-tier0.status)
         - name: sourceClusterId
           value: $(tasks.provision-source.results.clusterId)
         - name: targetClusterId

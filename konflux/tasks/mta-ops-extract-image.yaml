@@ -27,6 +27,8 @@ spec:
   results:
     - name: mtaOpsBinaryPath
       description: Path to the extracted mta-ops binary.
+    - name: mtaOpsVersion
+      description: Full semantic version reported by the extracted mta-ops binary.
   volumes:
     - name: registry-pull-secret
       secret:
@@ -115,5 +117,17 @@ spec:
         MTA_OPS_BINARY="${OUTPUT_DIR}/mta-ops"
         cp "${binary_source}" "${MTA_OPS_BINARY}"
         chmod +x "${MTA_OPS_BINARY}"
-        "${MTA_OPS_BINARY}" version || true
+        version_output=$("${MTA_OPS_BINARY}" version 2>&1 || true)
+        printf '%s\n' "${version_output}"
+        mta_ops_version="unknown"
+        version_parser_dir="${WORKSPACE_PATH}/mta-crane/konflux/poller"
+        if [ -f "${version_parser_dir}/upload_rootcoz.py" ]; then
+          mta_ops_version=$(MTA_VERSION_OUTPUT="${version_output}" python3 -c 'import os,sys; sys.path.insert(0,sys.argv[1]); from upload_rootcoz import extract_mta_ops_version; print(extract_mta_ops_version(os.environ.get("MTA_VERSION_OUTPUT", "")))' "${version_parser_dir}")
+        fi
+        if [[ ! "${mta_ops_version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+          echo "WARN: Could not parse full semantic version from mta-ops version output; RootCoz upload will skip"
+          mta_ops_version=unknown
+        fi
+        printf '%s' "${mta_ops_version}" > "${OUTPUT_DIR}/mta-ops-version"
+        printf '%s' "${mta_ops_version}" > "$(results.mtaOpsVersion.path)"
         printf '%s' "${MTA_OPS_BINARY}" > "$(results.mtaOpsBinaryPath.path)"

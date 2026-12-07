@@ -12,6 +12,9 @@ spec:
         value: konflux-its
       - name: pathInRepo
         value: konflux/pipelines/mta-ops-konflux-tier0.yaml
+  taskRunSpecs:
+    - pipelineTaskName: delete-fresh-clusters
+      taskServiceAccountName: konflux-bot-2
   workspaces:
     - name: shared-workspace
       volumeClaimTemplate:

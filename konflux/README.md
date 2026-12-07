@@ -136,7 +136,12 @@ for credential recovery details.
 
 RootCoz JUnit upload is an optional best-effort step before cleanup. Configure
 the `rootcoz-credentials` Secret in `art-mta-tenant` with `url` and `api_key`
-keys; uploads use the `mta-bot` identity. See the [RootCoz runbook](poller/README.md#rootcoz-junit-upload).
+keys; uploads use the `mta-bot` identity. The full version comes from the
+`Version:` output of the extracted MTA-Ops binary, saved to the shared workspace
+for the final upload/cleanup Task. Results are named
+`mta-ops-cli-tests-kflx-<version>-tier0` and labeled `mta-ops`,
+`mta-<version>`, and `mta-ops-konflux-its`. See the
+[RootCoz runbook](poller/README.md#rootcoz-junit-upload).
 
 ## IntegrationTestScenario
 

@@ -12,11 +12,7 @@ spec:
       type: string
     - name: targetClusterId
       type: string
-    - name: snapshotJson
-      type: string
     - name: pipelineRunName
-      type: string
-    - name: tier0TaskStatus
       type: string
     - name: delaySeconds
       type: string
@@ -52,12 +48,10 @@ spec:
           value: mta-bot
         - name: ROOTCOZ_NO_VERIFY_SSL
           value: "true"
-        - name: SNAPSHOT_JSON
-          value: $(params.snapshotJson)
+        - name: POLL_NAMESPACE
+          value: art-mta-tenant
         - name: PIPELINE_RUN_NAME
           value: $(params.pipelineRunName)
-        - name: TIER0_TASK_STATUS
-          value: $(params.tier0TaskStatus)
       script: |
         #!/usr/bin/env bash
         set -u
@@ -65,10 +59,16 @@ spec:
         workspace_path="$(workspaces.shared-workspace.path)"
         uploader="${workspace_path}/mta-crane/konflux/poller/upload_rootcoz.py"
         report="${workspace_path}/mta-crane/reports/junitreport.xml"
+        version_file="${workspace_path}/bin/mta-ops-version"
 
         if [ ! -f "${uploader}" ]; then
           echo "WARN: RootCoz upload skipped (uploader is not in the shared workspace)"
           exit 0
+        fi
+        if [ -s "${version_file}" ]; then
+          export MTA_OPS_VERSION="$(cat "${version_file}")"
+        else
+          export MTA_OPS_VERSION=unknown
         fi
         python3 "${uploader}" "${report}" || {
           echo "WARN: RootCoz upload failed; test and cleanup results are unchanged"

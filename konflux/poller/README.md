@@ -37,8 +37,31 @@ cluster deletion begin.
 The uploader submits the raw
 `/workspace/shared-workspace/mta-crane/reports/junitreport.xml` file to
 `POST <url>/submit` with `type=file` (no AI analysis). It tags the report with
-the Snapshot name, PipelineRun name, Tier 0 task status, and MTA-Ops/rsync image
-digests. The result URL is written to the cleanup Task log.
+the full MTA-Ops version, Snapshot name, PipelineRun name, and MTA-Ops/rsync
+image digests. The version comes from the first `Version:` line printed by the
+extracted `mta-ops version` command. For example, `Version: 8.3.5` yields
+`8.3.5`; the later `crane-lib` version line is ignored. If a full
+`major.minor.patch` value cannot be parsed, upload is skipped rather than
+guessing from `mta-8-3` or another component's version.
+
+`mta-ops-extract-image` writes that version to
+`/workspace/shared-workspace/bin/mta-ops-version`; the final cleanup Task reads
+the file. Snapshot metadata is used only for the Snapshot name and image digests.
+
+RootCoz naming and metadata:
+
+```text
+name:   mta-ops-cli-tests-kflx-8.3.5-tier0
+labels: mta-ops, mta-8.3.5, mta-ops-konflux-its
+tags:   VERSION=8.3.5, SNAPSHOT, PIPELINE_RUN, MTA_OPS_DIGEST, RSYNC_DIGEST
+```
+
+There is deliberately no result/pass/fail tag; the JUnit XML contains the test
+outcomes.
+
+`konflux-bot-2` is used by the final cleanup Task to read the PipelineRun's
+`appstudio.openshift.io/snapshot` label and fetch that Snapshot's name and image
+digests. It is not used to determine the MTA-Ops version.
 
 The Task reads the optional Secret `rootcoz-credentials`:
 
